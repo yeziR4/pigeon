@@ -1,0 +1,207 @@
+"""The Telegram bot that brings you the list and takes your taps.
+
+It talks to Telegram's Bot API through a custom connector, so the bot token is in the gateway and not on the Sprite.
+The bot answers one person only: whoever paired it with the key from the setup step.
+"""
+import html
+import time
+
+from . import config, gateway, memory, store
+
+ICON = {"reply": "✉️", "mention": "📣", "deadline": "⏳", "result": "🏁", "money": "💰"}
+
+
+def call(method, **params):
+    s = config.settings()
+    connection = s["bot_connection"] or gateway.find("custom_api", host_hint="telegram")
+    if not connection:
+        raise gateway.GatewayError(0, "no bot connector")
+    reply = gateway.call(s["bot_provider"], connection, s.get("bot_path_prefix", "") + method, "POST", params, timeout=30)
+    if isinstance(reply, dict) and reply.get("ok") is False:
+        raise gateway.GatewayError(400, reply.get("description"))
+    return reply.get("result") if isinstance(reply, dict) else reply
+
+
+def ready() -> bool:
+    return bool(config.settings()["bot_chat_id"])
+
+
+def say(text, buttons=None, chat_id=None):
+    params = {"chat_id": chat_id or config.settings()["bot_chat_id"], "text": text, "parse_mode": "HTML",
+              "disable_web_page_preview": True}
+    if buttons:
+        params["reply_markup"] = {"inline_keyboard": buttons}
+    return call("sendMessage", **params)
+
+
+def due_words(ts):
+    hours = (ts - time.time()) / 3600
+    if hours < 0:
+        return "overdue"
+    return f"due in {hours:.0f} h" if hours < 48 else f"due in {hours / 24:.0f} days"
+
+
+def card(item) -> str:
+    e = html.escape
+    due = f" · <b>{due_words(item['due_ts'])}</b>" if item.get("due_ts") else ""
+    return (f"{ICON.get(item['kind'], '•')} <b>{e(item['title'])}</b>\n"
+            f"<i>{e(item.get('chat_title') or '')}</i>{due}\n{e(item['why'] or '')}\n\n“{e((item['quote'] or '')[:300])}”")
+
+
+def keys(item):
+    rows = [[{"text": "Done", "callback_data": f"d:{item['id']}"}, {"text": "Tomorrow", "callback_data": f"s:{item['id']}"},
+             {"text": "Not for me", "callback_data": f"x:{item['id']}"}]]
+    if item["source"] == "telegram" and item["kind"] in ("reply", "mention", "money"):
+        rows.insert(0, [{"text": "Draft a reply", "callback_data": f"r:{item['id']}"}])
+    return rows
+
+
+def ask(db, question):
+    """Answer a question from memory, with where it came from."""
+    outcome = memory.answer(db, question)
+    if not outcome.get("ok"):
+        return say(html.escape(outcome.get("note") or "No answer."))
+    lines = [html.escape(outcome["answer"])]
+    for source in outcome.get("sources", [])[:4]:
+        day = time.strftime("%d %b", time.gmtime(source.get("ts") or 0))
+        lines.append(f"<i>[{source['n']}] {html.escape(str(source.get('chat') or ''))} · {html.escape(str(source.get('sender') or ''))} · {day}</i>")
+    return say("\n".join(lines))
+
+
+def open_items(db, only_new=False):
+    return store.rows(db, f"""SELECT i.*, c.title AS chat_title FROM items i LEFT JOIN chats c ON c.source=i.source AND c.chat_id=i.chat_id
+        WHERE i.status='open' {'AND i.notified=0' if only_new else ''} ORDER BY i.urgency DESC, COALESCE(i.due_ts, 9e18) LIMIT 12""")
+
+
+def deliver(db, everything=False) -> int:
+    """Send what is new. Returns how many cards went out."""
+    if not ready():
+        return 0
+    fresh = open_items(db, only_new=not everything)
+    for item in fresh[:6]:
+        say(card(item), keys(item))
+    if len(fresh) > 6:
+        say(f"…and {len(fresh) - 6} more on the screen. Send /open for a link.")
+    db.execute("UPDATE items SET notified=1 WHERE status='open'")
+    db.commit()
+    return len(fresh)
+
+
+def handle_update(update: dict, live=True):
+    """One incoming update: a webhook call in the web process (live), or one fetched during a wake."""
+    db = store.connect()
+    try:
+        s = config.settings()
+        owner = str(s["bot_chat_id"] or "")
+        me = str((store.get(db, "me", {}) or {}).get("id") or "")
+        message = update.get("message")
+        query = update.get("callback_query")
+        if message:
+            chat = str(message["chat"]["id"])
+            text = (message.get("text") or "").strip()
+            if text.startswith("/start"):
+                key = text[6:].strip()
+                # The owner is whoever holds the pairing key, or the Telegram account this Sprite is logged in to.
+                if not owner and ((key and key == s["login_key"]) or (me and chat == me)):
+                    config.save_settings(bot_chat_id=chat)
+                    say("Paired. I'll bring you only what needs you. /now sorts right away, /list shows what is open, /open gives you the screen. Or just ask me something about your chats.", chat_id=chat)
+                    if not deliver(db, everything=True):
+                        say("Nothing needs you right now.", chat_id=chat)
+                elif not owner:
+                    # Not the account this Sprite reads. Keep the request so the owner can confirm it; never pair on its own.
+                    who = message.get("from") or {}
+                    store.put(db, "pair_request", {"chat": chat, "name": who.get("first_name") or "", "username": who.get("username") or "", "at": time.time()})
+                    say("I don't know this account yet. Your pairing request is saved and waits for the owner to confirm it.", chat_id=chat)
+                elif chat != owner:
+                    say("This pigeon already has an owner.", chat_id=chat)
+                return
+            if chat != owner:
+                if not owner:
+                    who = message.get("from") or {}
+                    store.put(db, "pair_request", {"chat": chat, "name": who.get("first_name") or "", "username": who.get("username") or "", "at": time.time()})
+                return
+            if text == "/now":
+                if live:
+                    from . import server
+                    say("On it." if server.start_sync("you asked the bot") else "Already sorting.")
+                else:
+                    say("Sorting now.")
+            elif text == "/list":
+                if not deliver(db, everything=True):
+                    say("Nothing needs you.")
+            elif text == "/open":
+                url = s["public_url"].rstrip("/")
+                say(f"{url}/login?k={s['login_key']}" if url else "No public address is set for this Sprite yet.")
+            elif text.startswith("/ask"):
+                ask(db, text[4:]) if text[4:].strip() else say("Ask me anything about your chats, for example: /ask when does the migration close?")
+            elif text and not text.startswith("/"):
+                ask(db, text)
+            return
+        if query:
+            if str(query["message"]["chat"]["id"]) != owner:
+                return
+            verb, _, raw = (query.get("data") or "").partition(":")
+            rows = store.rows(db, "SELECT i.*, c.title AS chat_title FROM items i LEFT JOIN chats c ON c.source=i.source AND c.chat_id=i.chat_id WHERE i.id=?", int(raw or 0))
+            note = "Gone."
+            if rows:
+                item = rows[0]
+                if verb == "d":
+                    db.execute("UPDATE items SET status='done' WHERE id=?", (item["id"],))
+                    memory.learn(db, item, "done")
+                    note = "Done."
+                elif verb == "x":
+                    db.execute("UPDATE items SET status='dismissed' WHERE id=?", (item["id"],))
+                    memory.learn(db, item, "dismiss")
+                    note = "Noted. Fewer like this."
+                elif verb == "s":
+                    db.execute("UPDATE items SET status='snoozed', snooze_until=? WHERE id=?", (time.time() + 86400, item["id"]))
+                    memory.learn(db, item, "snooze")
+                    note = "Back tomorrow."
+                elif verb == "r":
+                    from . import reply
+                    text = reply.draft(db, item)
+                    db.execute("UPDATE items SET draft=? WHERE id=?", (text, item["id"]))
+                    say(f"Draft for <b>{html.escape(item.get('chat_title') or '')}</b>:\n\n{html.escape(text)}",
+                        [[{"text": "Send as me", "callback_data": f"y:{item['id']}"}, {"text": "Discard", "callback_data": f"n:{item['id']}"}]])
+                    note = "Draft below."
+                elif verb == "y" and item["draft"]:
+                    from . import reply
+                    outcome = reply.send(db, item, item["draft"])
+                    if outcome.get("ok"):
+                        db.execute("UPDATE items SET status='sent' WHERE id=?", (item["id"],))
+                        memory.learn(db, item, "sent")
+                    note = outcome.get("note") or ("Sent." if outcome.get("ok") else "Not sent.")
+                elif verb == "n":
+                    db.execute("UPDATE items SET draft='' WHERE id=?", (item["id"],))
+                    note = "Discarded."
+                db.commit()
+            call("answerCallbackQuery", callback_query_id=query["id"], text=note[:190])
+    except Exception as error:
+        store.note(db, "error", f"Bot: {type(error).__name__}: {error}")
+    finally:
+        db.close()
+
+
+def poll(db) -> int:
+    """With no public address there is no webhook, so each wake collects the taps and commands that piled up."""
+    if config.settings().get("bot_webhook"):
+        return 0
+    after = store.get(db, "bot_offset", 0)
+    updates = call("getUpdates", offset=after, timeout=0, allowed_updates=["message", "callback_query"]) or []
+    for update in updates:
+        after = max(after, update["update_id"] + 1)
+        handle_update(update, live=False)
+    store.put(db, "bot_offset", after)
+    return len(updates)
+
+
+def set_webhook() -> dict:
+    s = config.settings()
+    if not s["public_url"]:
+        return {"ok": False, "note": "Set public_url first."}
+    me = call("getMe")
+    config.save_settings(bot_user_id=me.get("id"), bot_username=me.get("username"))
+    call("setWebhook", url=s["public_url"].rstrip("/") + "/tg/webhook", secret_token=s["webhook_secret"],
+         allowed_updates=["message", "callback_query"])
+    config.save_settings(bot_webhook=True)
+    return {"ok": True, "bot": me.get("username")}
