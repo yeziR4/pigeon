@@ -7,6 +7,20 @@ tool with Sprites 2 switched on for your organisation.
 In the commands below, replace `my-org` with your organisation's slug and keep `pigeonhole` as the Sprite name, or
 change both everywhere.
 
+What you will end up with: one Sprite, up to five connectors, and one Telegram login that you type on your own Sprite.
+Each part is optional except the Sprite: with no Discord connector Pigeon sorts Telegram only, with no Pinecone
+connector it sorts without memory, with no Deepgram connector voice notes stay as placeholders, and with no model
+connector it falls back to the rules alone.
+
+## 0. See it run first (no accounts)
+
+```bash
+git clone https://github.com/yeziR4/pigeon && cd pigeon
+PIGEON_DEMO=1 python -m pigeon.server      # then open http://localhost:8080
+```
+
+This is the invented sample inbox, the same one as the public demo. It needs Python 3.11 or newer (tested on 3.11 and 3.14) and nothing else.
+
 ## 1. Create the Sprite and push the code
 
 ```bash
@@ -26,6 +40,8 @@ Add each one in the Fly dashboard under Sprites > Connectors, and limit it to th
 | **Custom API** named `telegram-bot` | Base URL `https://api.telegram.org`, URL path template `/bot{token}`, test path `/getMe`, and a bot token from [@BotFather](https://t.me/BotFather) | Bringing you the list, with buttons |
 | **Discord** | A bot token (Discord developer portal > your application > Bot). Switch on **Message Content Intent**. | Reading the servers the bot is in |
 | **Pinecone** | An API key | Memory: asking your inbox, and learning from your taps |
+| **Deepgram** | An API key | Voice: transcribing voice notes, reading you the brief, answering spoken questions |
+| **Box** | Press **Continue with Box** and approve (no key to paste) | Files: finding the file someone asked for and sending it with your reply; a logbook page a day in `Pigeon/Logbook` |
 
 Discord bots can only read servers they have been invited to. For servers you do not run, make a private server
 of your own, invite the bot to it (scope `bot`, permissions View Channels and Read Message History), and press
@@ -58,10 +74,14 @@ Then, in a shell on the Sprite (`cd ~/app && export PIGEON_DATA=~/data`):
 python3 -m pigeon.setup status                                   # what is connected
 python3 -m pigeon.setup set model_name=anthropic/claude-haiku-5.5
 python3 -m pigeon.setup set discord_guilds=YOUR_SERVER_ID        # optional: only read these servers (comma-separated)
+python3 -m pigeon.setup set brief_hour=7                         # optional: a spoken brief once a day, at 07:00 UTC
 python3 -m pigeon.sync --reason "first run"                      # one wake: read, sort, file
 ```
 
 Wake it on a schedule with a Sprite automation that runs `python3 -m pigeon.sync` every ten minutes.
+
+Check: `python3 -m pigeon.setup status` lists each connector it found, and the first run prints how many messages
+it read, how many went to the model and how many need you.
 
 ## 5. The bot and the screen
 

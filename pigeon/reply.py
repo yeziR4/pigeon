@@ -1,4 +1,5 @@
 """Drafting and sending replies, and catching up on one chat. Nothing is sent without a click."""
+import json
 import time
 
 from . import model, store
@@ -36,12 +37,31 @@ def draft(db, item) -> str:
     return text.strip().strip('"')
 
 
+def attachment(item) -> dict:
+    try:
+        found = json.loads(item["attach"] or "null") if "attach" in item.keys() else None
+    except (ValueError, TypeError):
+        found = None
+    return found if isinstance(found, dict) and found.get("id") else {}
+
+
 def send(db, item, text) -> dict:
     if item["source"] == "telegram":
         from . import tg
         chat = store.rows(db, "SELECT kind FROM chats WHERE source='telegram' AND chat_id=?", item["chat_id"])
         in_group = bool(chat) and chat[0]["kind"] == "group"
-        outcome = tg.run(tg.send(item["chat_id"], text, item["msg_id"] if in_group else None))
+        attached = attachment(item)
+        if attached:
+            # The file comes out of Box only now, on your tap, and goes straight into the chat.
+            from . import box, gateway
+            try:
+                got = box.fetch(attached["id"])
+            except gateway.GatewayError as error:
+                return {"ok": False, "note": f"Could not get {attached.get('name') or 'the file'} from Box ({error.status}). Nothing was sent."}
+            outcome = tg.run(tg.send_file(item["chat_id"], got["name"], got["data"], text, item["msg_id"] if in_group else None))
+            text = f"{text} [sent with {got['name']}]"
+        else:
+            outcome = tg.run(tg.send(item["chat_id"], text, item["msg_id"] if in_group else None))
         if outcome.get("ok"):
             store.add_message(db, "telegram", item["chat_id"], f"out-{int(time.time())}", None, None, text, time.time(), is_out=True)
             db.commit()

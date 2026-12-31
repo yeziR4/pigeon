@@ -137,7 +137,8 @@ def remember(db, limit=960) -> dict:
         doc = {"_id": f"{row['source']}:{row['chat_id']}:{row['msg_id']}", "text": text[:6000],
                "chat": row["chat_title"] or "", "chat_id": row["chat_id"], "source": row["source"], "kind": row["chat_kind"] or "",
                "sender": row["sender"] or "", "ts": int(row["ts"]), "mine": bool(row["is_out"])}
-        if len(text) >= 160 and used["gists"] < gist_cap:
+        # The sample inbox is small and its messages short, so there every real sentence is searchable by meaning.
+        if len(text) >= (40 if config.DEMO else 160) and used["gists"] < gist_cap:
             doc["gist"] = text[:1500]
             used["gists"] += 1
         docs.append(doc)

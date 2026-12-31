@@ -21,8 +21,8 @@ class GatewayError(Exception):
         self.text = text
 
 
-def _request(url, method="GET", body=None, headers=None, timeout=60):
-    data = None
+def _request(url, method="GET", body=None, headers=None, timeout=60, data=None, raw=False):
+    """body is sent as JSON; data is sent as it is (audio, a form). raw=True hands back the bytes of a good reply."""
     headers = dict(headers or {})
     if body is not None:
         data = json.dumps(body).encode()
@@ -31,14 +31,16 @@ def _request(url, method="GET", body=None, headers=None, timeout=60):
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read()
+            got = response.read()
             status = response.status
     except urllib.error.HTTPError as error:
-        raw = error.read()
+        got = error.read()
         status = error.code
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         raise GatewayError(0, error) from error
-    text = raw.decode("utf-8", "replace")
+    if raw and status < 400:
+        return status, got
+    text = got.decode("utf-8", "replace")
     try:
         return status, json.loads(text) if text else None
     except ValueError:
@@ -79,12 +81,12 @@ def find(provider, wanted_id="", host_hint="") -> str:
     return usable[0].get("id", "") if usable else ""
 
 
-def call(provider, connection, path, method="GET", body=None, query=None, timeout=60, headers=None):
+def call(provider, connection, path, method="GET", body=None, query=None, timeout=60, headers=None, data=None, raw=False):
     """Forward one request. Returns the decoded body; raises GatewayError on a refusal."""
     url = f"{config.GATEWAY}/{provider}/{connection}/{path.lstrip('/')}"
     if query:
         url += "?" + urllib.parse.urlencode(query)
-    status, reply = _request(url, method=method, body=body, headers=headers, timeout=timeout)
+    status, reply = _request(url, method=method, body=body, headers=headers, timeout=timeout, data=data, raw=raw)
     if status >= 400 or status == 0:
         raise GatewayError(status, reply)
     return reply

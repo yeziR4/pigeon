@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from . import config, store
+from . import config, store, voice
 
 CRED = config.DATA / "telegram.json"
 SESSION = str(config.DATA / "telegram")
@@ -107,6 +107,7 @@ def pull(db):
         cursors = store.get(db, "tg_cursors", {})
         skip = {str(me.id), str(config.settings().get("bot_user_id") or "")}
         new = chats = 0
+        ears = voice.room(db)   # how many voice notes this wake may download; 0 with no Deepgram connector
         async for dialog in client.iter_dialogs(limit=150 if first else 500):
             if str(dialog.id) in skip or str(dialog.id) in SERVICE:
                 continue
@@ -131,11 +132,28 @@ def pull(db):
                 options = {"min_id": seen, "limit": 150}
             async for message in client.iter_messages(dialog.entity, **options):
                 text = message.message or ""
+                sender = utils.get_display_name(message.sender) if message.sender else dialog.name
+                if not text and getattr(message, "voice", None):
+                    seconds = int(getattr(message.file, "duration", 0) or 0)
+                    members = getattr(dialog.entity, "participants_count", 0) or 0
+                    if ears > 0 and seconds <= voice.MAX_SECONDS and voice.wanted(kind, members):
+                        try:
+                            audio = await client.download_media(message, bytes)
+                        except Exception:
+                            audio = None
+                        if audio:
+                            # Not stored as a message yet: voice.hear() adds it, with its words, later in this wake.
+                            voice.keep(db, {"source": "telegram", "chat_id": str(dialog.id), "msg_id": str(message.id),
+                                            "sender": sender, "sender_id": message.sender_id, "ts": message.date.timestamp(),
+                                            "is_out": bool(message.out), "mentions_me": bool(message.mentioned),
+                                            "seconds": seconds, "mime": getattr(message.file, "mime_type", "") or "audio/ogg"}, audio)
+                            ears -= 1
+                            continue
+                    text = voice.label(seconds)
                 if not text and message.media:
                     text = "[" + type(message.media).__name__.replace("MessageMedia", "").lower() + "]"
                 if not text:
                     continue
-                sender = utils.get_display_name(message.sender) if message.sender else dialog.name
                 if store.add_message(db, "telegram", dialog.id, message.id, sender, message.sender_id, text,
                                      message.date.timestamp(), is_out=bool(message.out), mentions_me=bool(message.mentioned)):
                     new += 1
@@ -148,11 +166,41 @@ def pull(db):
     return job
 
 
+def fetch_voice(peer_id, when: float):
+    """The voice note you just sent to a chat (your bot's, usually): the bot connector cannot download files, your account can."""
+    async def job(client):
+        try:
+            peer = await client.get_input_entity(int(peer_id))
+        except ValueError:
+            await client.get_dialogs(limit=100)
+            peer = await client.get_input_entity(int(peer_id))
+        async for message in client.iter_messages(peer, limit=8):
+            if message.out and getattr(message, "voice", None) and abs(message.date.timestamp() - when) < 300:
+                audio = await client.download_media(message, bytes)
+                return {"ok": bool(audio), "audio": audio, "mime": getattr(message.file, "mime_type", "") or "audio/ogg",
+                        "seconds": int(getattr(message.file, "duration", 0) or 0)}
+        return {"ok": False, "note": "I could not find that voice note."}
+    return job
+
+
 def send(chat_id, text, reply_to=None):
     async def job(client):
         await client.get_dialogs(limit=200)  # make sure the chat is known to this session
         await client.send_message(int(chat_id), text, reply_to=int(reply_to) if reply_to else None)
         return {"ok": True, "note": "Sent from your Telegram account."}
+    return job
+
+
+def send_file(chat_id, name: str, data: bytes, caption="", reply_to=None):
+    """Send a file from your account, with the reply as its caption."""
+    async def job(client):
+        import io
+        await client.get_dialogs(limit=200)
+        handle = io.BytesIO(data)
+        handle.name = name
+        await client.send_file(int(chat_id), handle, caption=caption or None, force_document=True,
+                               reply_to=int(reply_to) if reply_to else None)
+        return {"ok": True, "note": f"Sent from your Telegram account with {name} attached."}
     return job
 
 

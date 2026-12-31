@@ -146,18 +146,24 @@ MESSAGES
 {block}"""
 
 
+def heading(n: int, candidate: dict) -> str:
+    """The line that tells the model where a message came from."""
+    message, chat = candidate["message"], candidate["chat"]
+    sent = datetime.fromtimestamp(message["ts"], timezone.utc).strftime("%a %d %b %H:%M")
+    wrote = "the person has written here" if chat["last_out_ts"] else "the person has never written here"
+    if chat["source"] == "discord":
+        wrote = "the person's OWN FEED: they saved or followed this themselves"
+    size = f", {chat['members']:,} members" if chat["members"] else ""
+    return (f"[{n}] {chat['source']} / {chat['title']} ({chat['kind']}{size}{', muted' if chat['muted'] else ''}; {wrote}), "
+            f"sent {sent} UTC, hints: {', '.join(candidate['flags'])}")
+
+
 def by_model(db, group: list, me: str):
     lines = []
     past = memory.precedents(db, [c["message"]["text"] or "" for c in group])
     for n, candidate in enumerate(group, 1):
         message, chat = candidate["message"], candidate["chat"]
-        sent = datetime.fromtimestamp(message["ts"], timezone.utc).strftime("%a %d %b %H:%M")
-        wrote = "the person has written here" if chat["last_out_ts"] else "the person has never written here"
-        if chat["source"] == "discord":
-            wrote = "the person's OWN FEED: they saved or followed this themselves"
-        size = f", {chat['members']:,} members" if chat["members"] else ""
-        lines.append(f"[{n}] {chat['source']} / {chat['title']} ({chat['kind']}{size}{', muted' if chat['muted'] else ''}; {wrote}), "
-                     f"sent {sent} UTC, hints: {', '.join(candidate['flags'])}")
+        lines.append(heading(n, candidate))
         for earlier in context(db, message):
             who = "ME" if earlier["is_out"] else (earlier["sender"] or "?")
             lines.append(f"    earlier, {who}: {(earlier['text'] or '')[:240]}")
@@ -262,3 +268,68 @@ def run(db) -> dict:
     db.commit()
     store.bump(db, "sent_to_model", sent_to_model)
     return {"candidates": len(picked), "to_model": sent_to_model, "new_items": made}
+
+
+# ---- try it: sort a few pasted messages, storing nothing ----
+
+PLACES = {  # where the pasted messages are said to come from: source, kind, title, members, has the person written there
+    "dm": ("telegram", "dm", "", 2, True),
+    "group": ("telegram", "group", "A group chat", 300, True),
+    "feed": ("discord", "announcement", "#announcements (followed)", 0, False),
+    "channel": ("telegram", "channel", "A public channel", 50000, False),
+}
+TRIAL_LINES, TRIAL_CHARS = 12, 400
+SPEAKER = re.compile(r"^([^:]{1,30}):\s+(\S.*)$")
+TO_ME = re.compile(r"(^|\W)@(me|you)\b", re.I)
+
+
+def trial(text: str, place: str) -> dict:
+    """The same rules and the same prompt as a real wake, run on messages someone pasted. Nothing is written anywhere."""
+    source, kind, title, members, written = PLACES.get(place, PLACES["dm"])
+    now = time.time()
+    rows, picked = [], []
+    for line in [l.strip() for l in (text or "").splitlines() if l.strip()][:TRIAL_LINES]:
+        line = line[:TRIAL_CHARS]
+        found = SPEAKER.match(line)
+        sender, said = (found.group(1).strip(), found.group(2)) if found else ("Someone", line)
+        message = {"text": said, "sender": sender, "is_out": 0, "ts": now - 600,
+                   "mentions_me": 1 if TO_ME.search(said) else 0, "reply_to_me": 0}
+        chat = {"source": source, "kind": kind, "title": title or sender, "members": members, "muted": 0,
+                "last_out_ts": now - 86400 if written else 0}
+        why = flags(message, chat)
+        row = {"sender": sender, "text": said, "stage": "rules", "kept": False, "kind": "", "title": "", "due_ts": None,
+               "urgency": 0, "why": "The rules let it go: no mention of you, question to you, deadline, result or payout."}
+        rows.append(row)
+        if why:
+            picked.append({"message": message, "chat": chat, "flags": why, "row": row})
+    verdicts, judged = {}, "rules"
+    if picked and model.available():
+        lines = []
+        for n, candidate in enumerate(picked, 1):
+            lines.append(heading(n, candidate))
+            lines.append(f"    MESSAGE, {candidate['message']['sender']}: {candidate['message']['text']}")
+        today = datetime.now(timezone.utc).strftime("%A %d %B %Y, %H:%M")
+        reply = model.ask_json(PROMPT.format(me="the person these messages were sent to (they did not give a name)",
+                                             today=today, block="\n".join(lines)), max_tokens=1800)
+        for entry in (reply or {}).get("items", []):
+            try:
+                verdicts[int(entry["n"])] = entry
+            except (KeyError, TypeError, ValueError):
+                continue
+        judged = "model"
+    for n, candidate in enumerate(picked, 1):
+        verdict = verdicts.get(n)
+        stage = "model"
+        if verdict is None:
+            verdict, stage = by_rules(candidate), "rules"
+        try:
+            urgency = max(1, min(3, int(verdict.get("urgency") or 2)))
+        except (TypeError, ValueError):
+            urgency = 2
+        candidate["row"].update({
+            "stage": stage, "kept": bool(verdict.get("needs_me")),
+            "kind": verdict.get("kind") if verdict.get("kind") in KINDS else candidate["flags"][0],
+            "title": str(verdict.get("title") or "")[:90], "why": str(verdict.get("why") or "")[:200],
+            "due_ts": parse_due(verdict.get("due")), "urgency": urgency})
+    return {"ok": True, "rows": rows, "read": len(rows), "to_model": len(picked) if judged == "model" else 0,
+            "kept": sum(1 for r in rows if r["kept"]), "judged": judged, "now": now}

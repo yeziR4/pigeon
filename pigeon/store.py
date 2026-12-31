@@ -48,11 +48,17 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
-def connect() -> sqlite3.Connection:
-    db = sqlite3.connect(config.DB, timeout=30)
+def connect(path=None) -> sqlite3.Connection:
+    db = sqlite3.connect(path or config.DB, timeout=30)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
+    if "attach" not in [column[1] for column in db.execute("PRAGMA table_info(items)")]:
+        try:   # added later: the Box file you chose to send with a reply, as JSON
+            db.execute("ALTER TABLE items ADD COLUMN attach TEXT DEFAULT ''")
+            db.commit()
+        except sqlite3.OperationalError:
+            pass
     return db
 
 

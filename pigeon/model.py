@@ -81,9 +81,9 @@ def ask(prompt: str, json_mode=False, max_tokens=1500) -> str:
         raise ModelError(f"unexpected reply shape: {error}") from error
 
 
-def ask_json(prompt: str) -> dict:
+def ask_json(prompt: str, max_tokens=6000) -> dict:
     for attempt in (1, 2):
-        text = ask(prompt, json_mode=True, max_tokens=6000)
+        text = ask(prompt, json_mode=True, max_tokens=max_tokens)
         start, end = text.find("{"), text.rfind("}")
         try:
             return json.loads(text[start:end + 1])

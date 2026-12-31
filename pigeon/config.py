@@ -41,6 +41,13 @@ DEFAULTS = {
     # Pinecone memory. Empty names fall back to the defaults in memory.py; the caps keep a noisy inbox inside the free plan.
     "memory_connection": "", "memory_index": "", "memory_words_index": "", "memory_embed_model": "",
     "memory_daily_cap": 12000, "memory_embed_cap": 1000, "memory_floor": 0.83,
+    # Deepgram, through its connector: hears voice notes, reads the brief aloud. brief_hour (UTC, 0-23) sends it once a day.
+    "voice_connection": "", "voice_listen_model": "", "voice_speak_model": "", "voice_language": "",
+    "voice_daily_cap": 80, "brief_hour": "",
+    # Box, through its connector: finds the file someone asked for, files a logbook page a day.
+    "box_connection": "", "box_folder": "", "box_api_path": "", "box_upload_path": "",
+    # WorkOS sign-in. The client id is public; the API key lives in a custom connector, never here.
+    "workos_client_id": "", "workos_connection": "", "owner_workos_id": "", "owner_workos_email": "", "session_secret": "",
     "bot_webhook": False, "bot_user_id": "", "bot_username": "", "bot_path_prefix": "",        # do not ping the bot more often than this
 }
 

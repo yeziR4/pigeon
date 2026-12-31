@@ -16,7 +16,12 @@ CHATS = [
     ]),
     ("telegram", "t2", "Tunde (Lantern Labs)", "dm", 0, 0, 2, [
         (52, "Tunde (Lantern Labs)", "Are you still up for pairing on the indexer this week?", ""),
-        (51, "Tunde (Lantern Labs)", "No rush, just tell me which day works", ""),
+        (51, "Tunde (Lantern Labs)", "Voice note (0:19): No rush on the indexer, just tell me which day works. Thursday or Friday afternoon is best on my side.", ""),
+    ]),
+    ("telegram", "t16", "Bisi Adeyemi", "dm", 0, 0, 2, [
+        (20, "Bisi Adeyemi", "Thanks for the call earlier, very useful", ""),
+        (4, "Bisi Adeyemi", "Hi Sam, can you send me the Lantern grant budget spreadsheet before our call on Thursday? "
+            "I want to check the numbers first.", ""),
     ]),
     ("telegram", "t3", "Mum", "dm", 0, 0, 2, [
         (9, "Mum", "Call me when you are free, nothing urgent", ""),
@@ -95,6 +100,7 @@ CHATS = [
 # What the rules would hand to the model, already judged, so the demo needs no model.
 VERDICTS = {
     ("telegram", "t1"): ("money", "Send Ines your wallet address for the prize", "Finance closes the payout batch on Friday 18:00 UTC.", 3, 43),
+    ("telegram", "t16"): ("reply", "Send Bisi the Lantern grant budget spreadsheet", "She wants to check the numbers before Thursday's call.", 2, 60),
     ("telegram", "t2"): ("reply", "Tell Tunde which day you can pair on the indexer", "He asked two days ago and you have not answered.", 2, None),
     ("telegram", "t4"): ("mention", "Add the demo video link to your Harbor Hack submission", "The team cannot score it without one.", 3, None),
     ("telegram", "t5"): ("deadline", "Harbor Hack submissions close Sunday 23:59 UTC", "No extensions this time.", 2, 180),
@@ -167,7 +173,33 @@ def load(db):
     store.note(db, "sync", f"Read {read} messages in {len(CHATS)} chats. {len(VERDICTS) + 6} went to the model. {len(VERDICTS)} need you.")
     store.note(db, "sleep", "Nothing left to do. Asleep.")
 
+# An invented Box account for the sample: name, folder, size in bytes, days since it was changed.
+BOX = [
+    ("Lantern grant budget v3.xlsx", "Grants", 48_200, 6),
+    ("Lantern grant application round 4.docx", "Grants", 212_400, 9),
+    ("Harbor Hack demo script.pdf", "Hackathons", 96_800, 3),
+    ("Harbor Hack pitch deck.pdf", "Hackathons", 2_340_000, 2),
+    ("Invoice 0042 Side Project.pdf", "Invoices", 71_300, 12),
+    ("Sam Okafor CV 2026.pdf", "Personal", 184_000, 40),
+    ("Flat rent agreement.pdf", "Personal", 311_500, 300),
+    ("Indexer design notes.md", "Lantern Labs", 14_900, 5),
+]
+
+
+def box_search(words: str, limit=4) -> list:
+    """Search the invented Box by how many of the words a file name holds."""
+    wanted = {w.lower() for w in words.split() if len(w) > 1}
+    scored = []
+    for n, (name, folder, size, days) in enumerate(BOX):
+        hits = sum(1 for w in wanted if w in name.lower() or w in folder.lower())
+        if hits:
+            scored.append((-hits, days, {"id": str(900000 + n), "name": name, "size": size, "folder": folder,
+                                         "modified": time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))}))
+    return [entry for _, _, entry in sorted(scored, key=lambda s: s[:2])][:limit]
+
+
 DRAFTS = {
+    "t16": "Hi Bisi, here is the budget spreadsheet. Shout if any of the numbers look off before Thursday.",
     "t1": "Hi Ines, thanks for chasing this. I'll send the wallet address in the next hour, well before Friday's cut-off.",
     "t2": "Hey Tunde, sorry for the slow reply. Thursday afternoon works for me. Does 15:00 suit you?",
     "t4": "Thanks Lena, adding the demo video link to the form now.",
